@@ -1,0 +1,66 @@
+---
+# Authoritative BIND9 (bind_exporter) and external delegated DNS zone checks
+# (dns-delegation-check via Pushgateway).
+groups:
+  - name: bind
+    rules:
+      - alert: BindExporterDown
+        expr: bind_up == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: BIND9 exporter cannot scrape named (instance {{ $labels.instance }})
+          description: "bind-exporter failed to scrape BIND9 statistics channel on {{ $labels.instance }}.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+      - alert: BindZoneSerialSkew
+        # All authoritative BIND9 primaries are managed independently by Ansible.
+        # Divergent SOA serials for > 15m indicate a partial rollout or a failed zone reload.
+        expr: (max by (zone_name) (bind_zone_serial{view="_default"}) - min by (zone_name) (bind_zone_serial{view="_default"})) > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: BIND9 zone serial skew across CDN nodes (zone {{ $labels.zone_name }})
+          description: "Zone {{ $labels.zone_name }} has divergent SOA serials across BIND9 primaries for more than 15m.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+      - alert: BindHighRefusedResponses
+        expr: rate(bind_response_rcodes_total{rcode="REFUSED"}[5m]) > 25
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: BIND9 high REFUSED response rate (instance {{ $labels.instance }})
+          description: "BIND9 is returning more than 25 REFUSED responses/s over 5m (likely stale publisher delegation or DNS abuse).\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+      - alert: BindHighServfailResponses
+        expr: rate(bind_response_rcodes_total{rcode="SERVFAIL"}[5m]) > 1
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: BIND9 returning SERVFAIL responses (instance {{ $labels.instance }})
+          description: "Authoritative-only BIND9 is returning SERVFAIL responses (> 1/s over 5m).\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+      - alert: BindUnexpectedRecursion
+        # Authoritative-only BIND9 runs with recursion no; any recursive query signals a config regression.
+        expr: increase(bind_query_recursions_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: Authoritative-only BIND9 performed recursive queries (instance {{ $labels.instance }})
+          description: "BIND9 on {{ $labels.instance }} handled recursive queries despite recursion no.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+      - alert: DnsDelegationBroken
+        expr: dns_delegation_zone_ok == 0
+        for: 30m
+        labels:
+          severity: critical
+        annotations:
+          summary: External DNS delegation check failed (zone {{ $labels.zone }})
+          description: "Delegated publisher zone {{ $labels.zone }} failed external NS/A/AAAA/DMARC checks via public resolvers for 30m.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+      - alert: DnsDelegationCheckStale
+        # dns-delegation-check runs every 15 minutes and pushes metrics via Pushgateway.
+        expr: (time() - dns_delegation_check_last_success_timestamp_seconds) > 2700
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: DNS delegation check metrics are stale
+          description: "The 15-minute dns-delegation-check job has not pushed fresh metrics for more than 45 minutes.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
