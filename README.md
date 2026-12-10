@@ -45,6 +45,7 @@ Each file in `rules/` targets a specific system or service. All alert names use 
 | File | Description |
 |------|-------------|
 | `backup.yml` | Backup job failures and missing daily backup status |
+| `bind.yml` | Authoritative BIND9 availability, zone serial skew, RCODE spikes, recursion guards, and external DNS delegation checks |
 | `blackbox.yml` | Blackbox exporter probe failures, SSL certificate expiry, and slow probes |
 | `clock.yml` | Host clock skew and NTP synchronization issues |
 | `consul.yml` | Consul service healthchecks, missing master nodes, and unhealthy agents |
