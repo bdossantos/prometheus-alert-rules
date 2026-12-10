@@ -1,0 +1,169 @@
+rule_files:
+  - ../rules/bind.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: BindExporterDown fires when bind_up is 0 for 2 minutes
+    interval: 1m
+    input_series:
+      - series: 'bind_up{instance="172.16.0.9:9119", job="bind-exporter"}'
+        values: '0x10'
+      - series: 'bind_up{instance="172.16.0.19:9119", job="bind-exporter"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BindExporterDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: BindExporterDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: "172.16.0.9:9119"
+              job: bind-exporter
+            exp_annotations:
+              summary: BIND9 exporter cannot scrape named (instance 172.16.0.9:9119)
+              description: "bind-exporter failed to scrape BIND9 statistics channel on 172.16.0.9:9119.\n  VALUE = 0\n  LABELS = map[__name__:bind_up instance:172.16.0.9:9119 job:bind-exporter]"
+
+  - name: BindZoneSerialSkew fires when primaries disagree for more than 15 minutes
+    interval: 1m
+    input_series:
+      # skewed zone: one node lags behind
+      - series: 'bind_zone_serial{instance="172.16.0.9:9119", view="_default", zone_name="actualite.20minutes.fr"}'
+        values: '2026121001x30'
+      - series: 'bind_zone_serial{instance="172.16.0.19:9119", view="_default", zone_name="actualite.20minutes.fr"}'
+        values: '2026121000x30'
+      # synced zone: must not fire
+      - series: 'bind_zone_serial{instance="172.16.0.9:9119", view="_default", zone_name="actus.elle.fr"}'
+        values: '2026121001x30'
+      - series: 'bind_zone_serial{instance="172.16.0.19:9119", view="_default", zone_name="actus.elle.fr"}'
+        values: '2026121001x30'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: BindZoneSerialSkew
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: BindZoneSerialSkew
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              zone_name: actualite.20minutes.fr
+            exp_annotations:
+              summary: BIND9 zone serial skew across CDN nodes (zone actualite.20minutes.fr)
+              description: "Zone actualite.20minutes.fr has divergent SOA serials across BIND9 primaries for more than 15m.\n  VALUE = 1\n  LABELS = map[zone_name:actualite.20minutes.fr]"
+
+  - name: BindHighRefusedResponses fires above 25 REFUSED/s for 5 minutes
+    interval: 1m
+    input_series:
+      # 30/s = 1800 per minute
+      - series: 'bind_response_rcodes_total{instance="172.16.0.9:9119", job="bind-exporter", rcode="REFUSED"}'
+        values: '0+1800x20'
+      # 5/s = 300 per minute (below threshold)
+      - series: 'bind_response_rcodes_total{instance="172.16.0.19:9119", job="bind-exporter", rcode="REFUSED"}'
+        values: '0+300x20'
+      # NOERROR at high rate must not fire
+      - series: 'bind_response_rcodes_total{instance="172.16.0.19:9119", job="bind-exporter", rcode="NOERROR"}'
+        values: '0+60000x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: BindHighRefusedResponses
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: BindHighRefusedResponses
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "172.16.0.9:9119"
+              job: bind-exporter
+              rcode: REFUSED
+            exp_annotations:
+              summary: BIND9 high REFUSED response rate (instance 172.16.0.9:9119)
+              description: "BIND9 is returning more than 25 REFUSED responses/s over 5m (likely stale publisher delegation or DNS abuse).\n  VALUE = 30\n  LABELS = map[instance:172.16.0.9:9119 job:bind-exporter rcode:REFUSED]"
+
+  - name: BindHighServfailResponses fires above 1 SERVFAIL/s for 2 minutes
+    interval: 1m
+    input_series:
+      # 2/s = 120 per minute
+      - series: 'bind_response_rcodes_total{instance="172.16.0.9:9119", job="bind-exporter", rcode="SERVFAIL"}'
+        values: '0+120x15'
+      - series: 'bind_response_rcodes_total{instance="172.16.0.19:9119", job="bind-exporter", rcode="SERVFAIL"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: BindHighServfailResponses
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: BindHighServfailResponses
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: "172.16.0.9:9119"
+              job: bind-exporter
+              rcode: SERVFAIL
+            exp_annotations:
+              summary: BIND9 returning SERVFAIL responses (instance 172.16.0.9:9119)
+              description: "Authoritative-only BIND9 is returning SERVFAIL responses (> 1/s over 5m).\n  VALUE = 2\n  LABELS = map[instance:172.16.0.9:9119 job:bind-exporter rcode:SERVFAIL]"
+
+  - name: BindUnexpectedRecursion fires immediately on any recursive query
+    interval: 1m
+    input_series:
+      - series: 'bind_query_recursions_total{instance="172.16.0.9:9119", job="bind-exporter"}'
+        values: '0 0 0 0 0 5 5 5 5 5'
+      - series: 'bind_query_recursions_total{instance="172.16.0.19:9119", job="bind-exporter"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: BindUnexpectedRecursion
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: BindUnexpectedRecursion
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: "172.16.0.9:9119"
+              job: bind-exporter
+            exp_annotations:
+              summary: Authoritative-only BIND9 performed recursive queries (instance 172.16.0.9:9119)
+              description: "BIND9 on 172.16.0.9:9119 handled recursive queries despite recursion no.\n  VALUE = 5\n  LABELS = map[instance:172.16.0.9:9119 job:bind-exporter]"
+
+  - name: DnsDelegationBroken fires when a delegated zone fails for 30 minutes
+    interval: 1m
+    input_series:
+      - series: 'dns_delegation_zone_ok{job="dns_delegation_check", zone="annonces.seloger.com"}'
+        values: '0x45'
+      - series: 'dns_delegation_zone_ok{job="dns_delegation_check", zone="actualite.20minutes.fr"}'
+        values: '1x45'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: DnsDelegationBroken
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: DnsDelegationBroken
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: dns_delegation_check
+              zone: annonces.seloger.com
+            exp_annotations:
+              summary: External DNS delegation check failed (zone annonces.seloger.com)
+              description: "Delegated publisher zone annonces.seloger.com failed external NS/A/AAAA/DMARC checks via public resolvers for 30m.\n  VALUE = 0\n  LABELS = map[__name__:dns_delegation_zone_ok job:dns_delegation_check zone:annonces.seloger.com]"
+
+  - name: DnsDelegationCheckStale fires when push timestamp stops advancing for 45+5 minutes
+    interval: 1m
+    input_series:
+      - series: 'dns_delegation_check_last_success_timestamp_seconds{job="dns_delegation_check"}'
+        values: '0x90'
+    alert_rule_test:
+      - eval_time: 40m
+        alertname: DnsDelegationCheckStale
+        exp_alerts: []
+      - eval_time: 55m
+        alertname: DnsDelegationCheckStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: dns_delegation_check
+            exp_annotations:
+              summary: DNS delegation check metrics are stale
+              description: "The 15-minute dns-delegation-check job has not pushed fresh metrics for more than 45 minutes.\n  VALUE = 3300\n  LABELS = map[job:dns_delegation_check]"
