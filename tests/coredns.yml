@@ -1,0 +1,332 @@
+rule_files:
+  - ../rules/coredns.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: CorednsPanics fires immediately on any recovered panic
+    interval: 1m
+    input_series:
+      - series: 'coredns_panics_total{instance="dns1:9153", job="coredns"}'
+        values: '0 0 0 0 0 2 2 2 2 2'
+      - series: 'coredns_panics_total{instance="dns2:9153", job="coredns"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: CorednsPanics
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: CorednsPanics
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: "dns1:9153"
+              job: coredns
+            exp_annotations:
+              summary: CoreDNS panic detected (instance dns1:9153)
+              description: "CoreDNS recovered from 2 panic(s) in the last 5m. Investigate plugin stability and logs.\n  VALUE = 2\n  LABELS = map[instance:dns1:9153 job:coredns]"
+
+  - name: Coredns SERVFAIL rate tiers are exclusive and ignore idle instances
+    interval: 1m
+    input_series:
+      # healthy: 1% SERVFAIL
+      - series: 'coredns_dns_responses_total{instance="dns-ok:9153", job="coredns", server="dns://:53", zone=".", rcode="NOERROR", plugin="forward"}'
+        values: '0+990x15'
+      - series: 'coredns_dns_responses_total{instance="dns-ok:9153", job="coredns", server="dns://:53", zone=".", rcode="SERVFAIL", plugin="forward"}'
+        values: '0+10x15'
+      # warning tier: 5% SERVFAIL (> 3% and <= 10%)
+      - series: 'coredns_dns_responses_total{instance="dns-warn:9153", job="coredns", server="dns://:53", zone=".", rcode="NOERROR", plugin="forward"}'
+        values: '0+950x15'
+      - series: 'coredns_dns_responses_total{instance="dns-warn:9153", job="coredns", server="dns://:53", zone=".", rcode="SERVFAIL", plugin="forward"}'
+        values: '0+50x15'
+      # critical tier: 20% SERVFAIL (> 10%)
+      - series: 'coredns_dns_responses_total{instance="dns-crit:9153", job="coredns", server="dns://:53", zone=".", rcode="NOERROR", plugin="forward"}'
+        values: '0+800x15'
+      - series: 'coredns_dns_responses_total{instance="dns-crit:9153", job="coredns", server="dns://:53", zone=".", rcode="SERVFAIL", plugin="forward"}'
+        values: '0+200x15'
+      # idle: 0 queries/s must not produce NaN or fire
+      - series: 'coredns_dns_responses_total{instance="dns-idle:9153", job="coredns", server="dns://:53", zone=".", rcode="NOERROR", plugin="forward"}'
+        values: '100x15'
+      - series: 'coredns_dns_responses_total{instance="dns-idle:9153", job="coredns", server="dns://:53", zone=".", rcode="SERVFAIL", plugin="forward"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CorednsHighServfailRate
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: CorednsCriticalServfailRate
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CorednsHighServfailRate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "dns-warn:9153"
+              job: coredns
+            exp_annotations:
+              summary: CoreDNS high SERVFAIL response rate (instance dns-warn:9153)
+              description: "CoreDNS SERVFAIL response rate is between 3% and 10% over the last 5m.\n  VALUE = 5\n  LABELS = map[instance:dns-warn:9153 job:coredns]"
+      - eval_time: 10m
+        alertname: CorednsCriticalServfailRate
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: "dns-crit:9153"
+              job: coredns
+            exp_annotations:
+              summary: CoreDNS critical SERVFAIL response rate (instance dns-crit:9153)
+              description: "CoreDNS SERVFAIL response rate is above 10% over the last 5m.\n  VALUE = 20\n  LABELS = map[instance:dns-crit:9153 job:coredns]"
+
+  - name: CorednsHighLatency fires when p99 exceeds 1s for 5m and ignores fast or idle instances
+    interval: 1m
+    input_series:
+      # slow: 100 req/s (6000/min); 98% <= 1.024s, 100% <= 2.048s => p99 = 1.536s
+      - series: 'coredns_dns_request_duration_seconds_bucket{instance="dns-slow:9153", job="coredns", server="dns://:53", zone=".", le="0.512"}'
+        values: '0+3000x15'
+      - series: 'coredns_dns_request_duration_seconds_bucket{instance="dns-slow:9153", job="coredns", server="dns://:53", zone=".", le="1.024"}'
+        values: '0+5880x15'
+      - series: 'coredns_dns_request_duration_seconds_bucket{instance="dns-slow:9153", job="coredns", server="dns://:53", zone=".", le="2.048"}'
+        values: '0+6000x15'
+      - series: 'coredns_dns_request_duration_seconds_bucket{instance="dns-slow:9153", job="coredns", server="dns://:53", zone=".", le="4.096"}'
+        values: '0+6000x15'
+      - series: 'coredns_dns_request_duration_seconds_bucket{instance="dns-slow:9153", job="coredns", server="dns://:53", zone=".", le="+Inf"}'
+        values: '0+6000x15'
+      # fast: all requests under 0.512s
+      - series: 'coredns_dns_request_duration_seconds_bucket{instance="dns-fast:9153", job="coredns", server="dns://:53", zone=".", le="0.512"}'
+        values: '0+100x15'
+      - series: 'coredns_dns_request_duration_seconds_bucket{instance="dns-fast:9153", job="coredns", server="dns://:53", zone=".", le="1.024"}'
+        values: '0+100x15'
+      - series: 'coredns_dns_request_duration_seconds_bucket{instance="dns-fast:9153", job="coredns", server="dns://:53", zone=".", le="2.048"}'
+        values: '0+100x15'
+      - series: 'coredns_dns_request_duration_seconds_bucket{instance="dns-fast:9153", job="coredns", server="dns://:53", zone=".", le="4.096"}'
+        values: '0+100x15'
+      - series: 'coredns_dns_request_duration_seconds_bucket{instance="dns-fast:9153", job="coredns", server="dns://:53", zone=".", le="+Inf"}'
+        values: '0+100x15'
+      # idle: 0 req/s must not fire
+      - series: 'coredns_dns_request_duration_seconds_bucket{instance="dns-idle:9153", job="coredns", server="dns://:53", zone=".", le="0.512"}'
+        values: '10x15'
+      - series: 'coredns_dns_request_duration_seconds_bucket{instance="dns-idle:9153", job="coredns", server="dns://:53", zone=".", le="+Inf"}'
+        values: '10x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CorednsHighLatency
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CorednsHighLatency
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "dns-slow:9153"
+              job: coredns
+            exp_annotations:
+              summary: CoreDNS high query latency (instance dns-slow:9153)
+              description: "CoreDNS 99th percentile DNS query latency is above 1s over the last 5m.\n  VALUE = 1.536\n  LABELS = map[instance:dns-slow:9153 job:coredns]"
+
+  - name: CorednsHealthcheckFailures fires on sustained failures and ignores a single blip
+    interval: 1m
+    input_series:
+      - series: 'coredns_health_request_failures_total{instance="dns-failing:9153", job="coredns"}'
+        values: '0+2x15'
+      - series: 'coredns_health_request_failures_total{instance="dns-blip:9153", job="coredns"}'
+        values: '0 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'coredns_health_request_failures_total{instance="dns-ok:9153", job="coredns"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CorednsHealthcheckFailures
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CorednsHealthcheckFailures
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: "dns-failing:9153"
+              job: coredns
+            exp_annotations:
+              summary: CoreDNS internal healthcheck failing (instance dns-failing:9153)
+              description: "CoreDNS internal self-health check failed 10 time(s) in the last 5m. The process may be overloaded or unresponsive.\n  VALUE = 10\n  LABELS = map[instance:dns-failing:9153 job:coredns]"
+
+  - name: CorednsConfigurationReloadFailure fires immediately on failed Corefile reload
+    interval: 1m
+    input_series:
+      - series: 'coredns_reload_failed_total{instance="dns-bad:9153", job="coredns"}'
+        values: '0 0 0 0 0 1 2 3 4 5'
+      - series: 'coredns_reload_failed_total{instance="dns-ok:9153", job="coredns"}'
+        values: '0x10'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: CorednsConfigurationReloadFailure
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: CorednsConfigurationReloadFailure
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "dns-bad:9153"
+              job: coredns
+            exp_annotations:
+              summary: CoreDNS configuration reload failure (instance dns-bad:9153)
+              description: "CoreDNS failed to reload its Corefile 2 time(s) in the last 5m and continues running on the previous configuration.\n  VALUE = 2\n  LABELS = map[instance:dns-bad:9153 job:coredns]"
+
+  - name: CorednsForwardHealthcheckBroken fires after 2m when all upstreams fail
+    interval: 1m
+    input_series:
+      - series: 'coredns_forward_healthcheck_broken_total{instance="dns-broken:9153", job="coredns"}'
+        values: '0+1x15'
+      - series: 'coredns_forward_healthcheck_broken_total{instance="dns-ok:9153", job="coredns"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: CorednsForwardHealthcheckBroken
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CorednsForwardHealthcheckBroken
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: "dns-broken:9153"
+              job: coredns
+            exp_annotations:
+              summary: CoreDNS all forward upstreams unhealthy (instance dns-broken:9153)
+              description: "All configured upstream DNS servers in CoreDNS forward plugin failed health checks; CoreDNS fell back to random upstream selection.\n  VALUE = 5\n  LABELS = map[instance:dns-broken:9153 job:coredns]"
+
+  - name: CorednsForwardHealthcheckFailures fires per failing forward upstream
+    interval: 1m
+    input_series:
+      - series: 'coredns_proxy_healthcheck_failures_total{instance="dns1:9153", job="coredns", proxy_name="forward", to="1.1.1.1:53", rcode="SERVFAIL"}'
+        values: '0+60x15'
+      # flat counter (old transient failure): must not fire
+      - series: 'coredns_proxy_healthcheck_failures_total{instance="dns1:9153", job="coredns", proxy_name="forward", to="8.8.8.8:53", rcode="SERVFAIL"}'
+        values: '5x15'
+      # non-forward proxy: must not fire
+      - series: 'coredns_proxy_healthcheck_failures_total{instance="dns1:9153", job="coredns", proxy_name="grpc", to="9.9.9.9:443", rcode="SERVFAIL"}'
+        values: '0+60x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CorednsForwardHealthcheckFailures
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CorednsForwardHealthcheckFailures
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "dns1:9153"
+              job: coredns
+              to: "1.1.1.1:53"
+            exp_annotations:
+              summary: CoreDNS forward upstream healthcheck failures (instance dns1:9153)
+              description: "CoreDNS forward plugin is failing health checks to upstream 1.1.1.1:53.\n  VALUE = 1\n  LABELS = map[instance:dns1:9153 job:coredns to:1.1.1.1:53]"
+
+  - name: CorednsForwardMaxConcurrentRejects fires on sustained rejects and ignores a single blip
+    interval: 1m
+    input_series:
+      - series: 'coredns_forward_max_concurrent_rejects_total{instance="dns-overloaded:9153", job="coredns"}'
+        values: '0+3x15'
+      - series: 'coredns_forward_max_concurrent_rejects_total{instance="dns-blip:9153", job="coredns"}'
+        values: '0 1 1 1 1 1 1 1 1 1 1 1 1 1 1'
+      - series: 'coredns_forward_max_concurrent_rejects_total{instance="dns-ok:9153", job="coredns"}'
+        values: '0x15'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: CorednsForwardMaxConcurrentRejects
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CorednsForwardMaxConcurrentRejects
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: "dns-overloaded:9153"
+              job: coredns
+            exp_annotations:
+              summary: CoreDNS forward max concurrent queries reached (instance dns-overloaded:9153)
+              description: "CoreDNS forward plugin rejected 15 queries in the last 5m because max_concurrent was reached.\n  VALUE = 15\n  LABELS = map[instance:dns-overloaded:9153 job:coredns]"
+
+  - name: CorednsForwardHighLatency fires per slow forward upstream
+    interval: 1m
+    input_series:
+      # slow upstream: 100 req/s (6000/min); 98% <= 1.024s, 100% <= 2.048s => p99 = 1.536s
+      - series: 'coredns_proxy_request_duration_seconds_bucket{instance="dns1:9153", job="coredns", proxy_name="forward", to="1.1.1.1:53", rcode="NOERROR", le="0.512"}'
+        values: '0+3000x15'
+      - series: 'coredns_proxy_request_duration_seconds_bucket{instance="dns1:9153", job="coredns", proxy_name="forward", to="1.1.1.1:53", rcode="NOERROR", le="1.024"}'
+        values: '0+5880x15'
+      - series: 'coredns_proxy_request_duration_seconds_bucket{instance="dns1:9153", job="coredns", proxy_name="forward", to="1.1.1.1:53", rcode="NOERROR", le="2.048"}'
+        values: '0+6000x15'
+      - series: 'coredns_proxy_request_duration_seconds_bucket{instance="dns1:9153", job="coredns", proxy_name="forward", to="1.1.1.1:53", rcode="NOERROR", le="4.096"}'
+        values: '0+6000x15'
+      - series: 'coredns_proxy_request_duration_seconds_bucket{instance="dns1:9153", job="coredns", proxy_name="forward", to="1.1.1.1:53", rcode="NOERROR", le="+Inf"}'
+        values: '0+6000x15'
+      # fast upstream: must not fire
+      - series: 'coredns_proxy_request_duration_seconds_bucket{instance="dns1:9153", job="coredns", proxy_name="forward", to="8.8.8.8:53", rcode="NOERROR", le="0.512"}'
+        values: '0+100x15'
+      - series: 'coredns_proxy_request_duration_seconds_bucket{instance="dns1:9153", job="coredns", proxy_name="forward", to="8.8.8.8:53", rcode="NOERROR", le="+Inf"}'
+        values: '0+100x15'
+      # idle upstream: must not fire
+      - series: 'coredns_proxy_request_duration_seconds_bucket{instance="dns1:9153", job="coredns", proxy_name="forward", to="9.9.9.9:53", rcode="NOERROR", le="0.512"}'
+        values: '10x15'
+      - series: 'coredns_proxy_request_duration_seconds_bucket{instance="dns1:9153", job="coredns", proxy_name="forward", to="9.9.9.9:53", rcode="NOERROR", le="+Inf"}'
+        values: '10x15'
+      # non-forward proxy: must not fire
+      - series: 'coredns_proxy_request_duration_seconds_bucket{instance="dns1:9153", job="coredns", proxy_name="grpc", to="9.9.9.9:443", rcode="NOERROR", le="0.512"}'
+        values: '0+50x15'
+      - series: 'coredns_proxy_request_duration_seconds_bucket{instance="dns1:9153", job="coredns", proxy_name="grpc", to="9.9.9.9:443", rcode="NOERROR", le="2.048"}'
+        values: '0+99x15'
+      - series: 'coredns_proxy_request_duration_seconds_bucket{instance="dns1:9153", job="coredns", proxy_name="grpc", to="9.9.9.9:443", rcode="NOERROR", le="+Inf"}'
+        values: '0+100x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: CorednsForwardHighLatency
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: CorednsForwardHighLatency
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: "dns1:9153"
+              job: coredns
+              to: "1.1.1.1:53"
+            exp_annotations:
+              summary: CoreDNS forward upstream high latency (instance dns1:9153)
+              description: "CoreDNS 99th percentile latency to upstream 1.1.1.1:53 is above 1s over the last 5m.\n  VALUE = 1.536\n  LABELS = map[instance:dns1:9153 job:coredns to:1.1.1.1:53]"
+
+  - name: CorednsLowCacheHitRate fires below 20% after 30m including when hits series is absent
+    interval: 1m
+    input_series:
+      # low hit rate: 10%
+      - series: 'coredns_cache_hits_total{instance="dns-low:9153", job="coredns", server="dns://:53", zones=".", type="success"}'
+        values: '0+10x60'
+      - series: 'coredns_cache_requests_total{instance="dns-low:9153", job="coredns", server="dns://:53", zones="."}'
+        values: '0+100x60'
+      # 0% hit rate with absent coredns_cache_hits_total series
+      - series: 'coredns_cache_requests_total{instance="dns-nohits:9153", job="coredns", server="dns://:53", zones="."}'
+        values: '0+100x60'
+      # healthy: 80% hit rate
+      - series: 'coredns_cache_hits_total{instance="dns-healthy:9153", job="coredns", server="dns://:53", zones=".", type="success"}'
+        values: '0+80x60'
+      - series: 'coredns_cache_requests_total{instance="dns-healthy:9153", job="coredns", server="dns://:53", zones="."}'
+        values: '0+100x60'
+      # idle: 0 req/s must not fire
+      - series: 'coredns_cache_hits_total{instance="dns-idle:9153", job="coredns", server="dns://:53", zones=".", type="success"}'
+        values: '10x60'
+      - series: 'coredns_cache_requests_total{instance="dns-idle:9153", job="coredns", server="dns://:53", zones="."}'
+        values: '10x60'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: CorednsLowCacheHitRate
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: CorednsLowCacheHitRate
+        exp_alerts:
+          - exp_labels:
+              severity: info
+              instance: "dns-low:9153"
+              job: coredns
+            exp_annotations:
+              summary: CoreDNS low cache hit rate (instance dns-low:9153)
+              description: "CoreDNS cache hit rate is below 20% over the last 15m.\n  VALUE = 10\n  LABELS = map[instance:dns-low:9153 job:coredns]"
+          - exp_labels:
+              severity: info
+              instance: "dns-nohits:9153"
+              job: coredns
+            exp_annotations:
+              summary: CoreDNS low cache hit rate (instance dns-nohits:9153)
+              description: "CoreDNS cache hit rate is below 20% over the last 15m.\n  VALUE = 0\n  LABELS = map[instance:dns-nohits:9153 job:coredns]"
