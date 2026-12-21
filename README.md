@@ -49,6 +49,7 @@ Each file in `rules/` targets a specific system or service. All alert names use 
 | `blackbox.yml` | Blackbox exporter probe failures, SSL certificate expiry, and slow probes |
 | `clock.yml` | Host clock skew and NTP synchronization issues |
 | `consul.yml` | Consul service healthchecks, missing master nodes, and unhealthy agents |
+| `coredns.yml` | CoreDNS panics, SERVFAIL rates, query latency, healthchecks, reload failures, upstream forwarding, and cache hit rate |
 | `cpu.yml` | High CPU load, underutilization, steal, I/O wait, and context switching |
 | `disk.yml` | Disk space, inodes, read/write rates, latency, and filesystem errors |
 | `docker.yml` | Container CPU, memory, inode usage, and throttle rate for standalone Docker (cAdvisor, containers identified by `name`) |

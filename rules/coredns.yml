@@ -1,0 +1,114 @@
+---
+# CoreDNS (>= 1.11) monitoring via the built-in prometheus plugin, covering core
+# DNS handling plus the forward (coredns_proxy_*), cache, reload, and health plugins.
+# Scrape availability (up == 0) is handled by TargetDown (up.yml) and ExporterDown
+# (prometheus-alerts.yml).
+groups:
+  - name: coredns
+    rules:
+      - alert: CorednsPanics
+        expr: increase(coredns_panics_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+        annotations:
+          summary: CoreDNS panic detected (instance {{ $labels.instance }})
+          description: "CoreDNS recovered from {{ $value }} panic(s) in the last 5m. Investigate plugin stability and logs.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
+      - alert: CorednsHighServfailRate
+        # Exclusive range: above 10% only CorednsCriticalServfailRate fires.
+        expr: (sum by (instance, job) (rate(coredns_dns_responses_total{rcode="SERVFAIL"}[5m])) / (sum by (instance, job) (rate(coredns_dns_responses_total[5m])) > 0) * 100) > 3 <= 10
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: CoreDNS high SERVFAIL response rate (instance {{ $labels.instance }})
+          description: "CoreDNS SERVFAIL response rate is between 3% and 10% over the last 5m.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
+      - alert: CorednsCriticalServfailRate
+        expr: (sum by (instance, job) (rate(coredns_dns_responses_total{rcode="SERVFAIL"}[5m])) / (sum by (instance, job) (rate(coredns_dns_responses_total[5m])) > 0) * 100) > 10
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: CoreDNS critical SERVFAIL response rate (instance {{ $labels.instance }})
+          description: "CoreDNS SERVFAIL response rate is above 10% over the last 5m.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
+      - alert: CorednsHighLatency
+        expr: histogram_quantile(0.99, sum by (instance, job, le) (rate(coredns_dns_request_duration_seconds_bucket[5m]))) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: CoreDNS high query latency (instance {{ $labels.instance }})
+          description: "CoreDNS 99th percentile DNS query latency is above 1s over the last 5m.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
+      - alert: CorednsHealthcheckFailures
+        # Pairing a 5m window with for: 5m ignores a single isolated hiccup while
+        # alerting on sustained internal self-health failures (health plugin).
+        expr: increase(coredns_health_request_failures_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: CoreDNS internal healthcheck failing (instance {{ $labels.instance }})
+          description: "CoreDNS internal self-health check failed {{ $value }} time(s) in the last 5m. The process may be overloaded or unresponsive.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
+      - alert: CorednsConfigurationReloadFailure
+        # The reload plugin keeps retrying on each interval until the Corefile is fixed.
+        expr: increase(coredns_reload_failed_total[5m]) > 0
+        for: 0m
+        labels:
+          severity: warning
+        annotations:
+          summary: CoreDNS configuration reload failure (instance {{ $labels.instance }})
+          description: "CoreDNS failed to reload its Corefile {{ $value }} time(s) in the last 5m and continues running on the previous configuration.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
+      - alert: CorednsForwardHealthcheckBroken
+        # Increments only when all configured upstreams are marked unhealthy and
+        # CoreDNS falls back to random upstream selection.
+        expr: increase(coredns_forward_healthcheck_broken_total[5m]) > 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: CoreDNS all forward upstreams unhealthy (instance {{ $labels.instance }})
+          description: "All configured upstream DNS servers in CoreDNS forward plugin failed health checks; CoreDNS fell back to random upstream selection.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
+      - alert: CorednsForwardHealthcheckFailures
+        expr: sum by (instance, job, to) (rate(coredns_proxy_healthcheck_failures_total{proxy_name="forward"}[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: CoreDNS forward upstream healthcheck failures (instance {{ $labels.instance }})
+          description: "CoreDNS forward plugin is failing health checks to upstream {{ $labels.to }}.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
+      - alert: CorednsForwardMaxConcurrentRejects
+        expr: increase(coredns_forward_max_concurrent_rejects_total[5m]) > 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: CoreDNS forward max concurrent queries reached (instance {{ $labels.instance }})
+          description: "CoreDNS forward plugin rejected {{ $value }} queries in the last 5m because max_concurrent was reached.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
+      - alert: CorednsForwardHighLatency
+        expr: histogram_quantile(0.99, sum by (instance, job, to, le) (rate(coredns_proxy_request_duration_seconds_bucket{proxy_name="forward"}[5m]))) > 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: CoreDNS forward upstream high latency (instance {{ $labels.instance }})
+          description: "CoreDNS 99th percentile latency to upstream {{ $labels.to }} is above 1s over the last 5m.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
+
+      - alert: CorednsLowCacheHitRate
+        # Uses coredns_cache_requests_total (coredns_cache_misses_total is deprecated)
+        # and falls back to 0 hits when no cache hit series has been emitted yet.
+        expr: ((sum by (instance, job) (rate(coredns_cache_hits_total[15m])) or 0 * sum by (instance, job) (rate(coredns_cache_requests_total[15m]))) / (sum by (instance, job) (rate(coredns_cache_requests_total[15m])) > 0) * 100) < 20
+        for: 30m
+        labels:
+          severity: info
+        annotations:
+          summary: CoreDNS low cache hit rate (instance {{ $labels.instance }})
+          description: "CoreDNS cache hit rate is below 20% over the last 15m.\n  VALUE = {{ $value }}\n  LABELS = {{ $labels }}"
